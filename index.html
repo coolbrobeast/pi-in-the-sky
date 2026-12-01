@@ -17,6 +17,7 @@
 <body>
 <h1>SkyPi Remote</h1>
 <button id="connect">Connect to SkyPi</button>
+<button id="connectAll">Show ALL devices (debug)</button>
 <button id="resend" disabled>Re-send time + GPS</button>
 <div id="big">--</div>
 <div id="status">Not connected</div>
@@ -73,11 +74,13 @@ function onOrientation(e) {
   poseChar.writeValueWithoutResponse(buf.buffer).catch(() => {}).finally(() => busy = false);
 }
 
-$('connect').onclick = async () => {
+async function doConnect(showAll) {
   try {
-    $('status').textContent = 'Looking for SkyPi...';
-    const dev = await navigator.bluetooth.requestDevice({
-      filters: [{namePrefix: 'SkyPi'}], optionalServices: [SERVICE]});
+    $('status').textContent = showAll ? 'Scanning for any device...' : 'Looking for SkyPi...';
+    const opts = showAll
+      ? {acceptAllDevices: true, optionalServices: [SERVICE]}
+      : {filters: [{namePrefix: 'SkyPi'}], optionalServices: [SERVICE]};
+    const dev = await navigator.bluetooth.requestDevice(opts);
     dev.addEventListener('gattserverdisconnected', () => {
       poseChar = setupChar = null; $('resend').disabled = true;
       $('status').textContent = 'Disconnected. Tap Connect to retry.';
@@ -94,7 +97,9 @@ $('connect').onclick = async () => {
   } catch (err) {
     $('status').textContent = 'Failed: ' + err.message;
   }
-};
+}
+$('connect').onclick = () => doConnect(false);
+$('connectAll').onclick = () => doConnect(true);
 $('resend').onclick = sendSetup;
 </script>
 </body>
