@@ -1,0 +1,101 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>SkyPi Remote</title>
+<style>
+  body{margin:0;background:#000;color:#9cf;font-family:system-ui,sans-serif;text-align:center;padding:24px}
+  h1{font-size:1.4rem;margin:8px 0 18px}
+  button{font-size:1.1rem;padding:14px 22px;margin:8px;border:0;border-radius:12px;background:#1d4ed8;color:#fff}
+  button:disabled{background:#334}
+  #big{font-size:2.6rem;margin:26px 0 6px;color:#fff;font-variant-numeric:tabular-nums}
+  #status{margin:10px;min-height:1.4em}
+  small{color:#789}
+</style>
+</head>
+<body>
+<h1>SkyPi Remote</h1>
+<button id="connect">Connect to SkyPi</button>
+<button id="resend" disabled>Re-send time + GPS</button>
+<div id="big">--</div>
+<div id="status">Not connected</div>
+<small>Point the BACK of the phone at the sky.<br>Compass wonky? Wave the phone in a figure 8.</small>
+
+<script>
+const SERVICE = '7a1c0001-5b5d-4b1e-9a57-0c5a1e5ee001';
+const POSE    = '7a1c0002-5b5d-4b1e-9a57-0c5a1e5ee001';
+const SETUP   = '7a1c0003-5b5d-4b1e-9a57-0c5a1e5ee001';
+
+let poseChar = null, setupChar = null, busy = false, last = 0, wake = null;
+const $ = id => document.getElementById(id);
+
+if ('serviceWorker' in navigator) navigator.serviceWorker.register('sw.js').catch(() => {});
+
+async function sendSetup() {
+  if (!setupChar) return;
+  let lat = NaN, lon = NaN;
+  try {
+    const p = await new Promise((ok, no) =>
+      navigator.geolocation.getCurrentPosition(ok, no, {enableHighAccuracy: true, timeout: 8000}));
+    lat = p.coords.latitude; lon = p.coords.longitude;
+  } catch (e) { $('status').textContent = 'Connected (no GPS fix, time sent only)'; }
+  const buf = new DataView(new ArrayBuffer(12));
+  buf.setUint32(0, Math.floor(Date.now() / 1000), true);
+  buf.setFloat32(4, lat, true);
+  buf.setFloat32(8, lon, true);
+  await setupChar.writeValue(buf.buffer);
+  if (!isNaN(lat)) $('status').textContent = 'Connected: time + location sent';
+}
+
+function onOrientation(e) {
+  if (!poseChar || e.alpha == null || busy) return;
+  const now = performance.now();
+  if (now - last < 50) return;          // ~20 updates per second
+  last = now;
+
+  const d = Math.PI / 180;
+  const A = e.alpha * d, B = e.beta * d, G = e.gamma * d;
+  const cA = Math.cos(A), sA = Math.sin(A), cB = Math.cos(B), sB = Math.sin(B);
+  const cG = Math.cos(G), sG = Math.sin(G);
+  // Direction the BACK of the phone points, in East / North / Up
+  const E = -(cG * sA * sB + cA * sG);
+  const N = cA * cG * sB - sA * sG;
+  const U = -cB * cG;
+  let az = Math.atan2(E, N) / d; if (az < 0) az += 360;
+  const alt = Math.asin(Math.max(-1, Math.min(1, U))) / d;
+
+  $('big').textContent = `${az.toFixed(0)}°  ${alt.toFixed(0)}°`;
+  const buf = new DataView(new ArrayBuffer(4));
+  buf.setUint16(0, Math.round(az * 100) % 36000, true);
+  buf.setInt16(2, Math.round(alt * 100), true);
+  busy = true;
+  poseChar.writeValueWithoutResponse(buf.buffer).catch(() => {}).finally(() => busy = false);
+}
+
+$('connect').onclick = async () => {
+  try {
+    $('status').textContent = 'Looking for SkyPi...';
+    const dev = await navigator.bluetooth.requestDevice({
+      filters: [{namePrefix: 'SkyPi'}], optionalServices: [SERVICE]});
+    dev.addEventListener('gattserverdisconnected', () => {
+      poseChar = setupChar = null; $('resend').disabled = true;
+      $('status').textContent = 'Disconnected. Tap Connect to retry.';
+    });
+    const server = await dev.gatt.connect();
+    const svc = await server.getPrimaryService(SERVICE);
+    poseChar = await svc.getCharacteristic(POSE);
+    setupChar = await svc.getCharacteristic(SETUP);
+    $('resend').disabled = false;
+    $('status').textContent = 'Connected! Getting GPS...';
+    window.addEventListener('deviceorientationabsolute', onOrientation, true);
+    try { wake = await navigator.wakeLock.request('screen'); } catch (e) {}
+    await sendSetup();
+  } catch (err) {
+    $('status').textContent = 'Failed: ' + err.message;
+  }
+};
+$('resend').onclick = sendSetup;
+</script>
+</body>
+</html>
